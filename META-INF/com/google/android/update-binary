@@ -1,0 +1,30 @@
+#!/sbin/sh
+#################
+umask 022
+OUTFD=$2
+ZIPFILE=$3
+mount /data 2>/dev/null
+
+# Magisk (and forks using its installer)
+if [ -f /data/adb/magisk/util_functions.sh ]; then
+  . /data/adb/magisk/util_functions.sh
+  install_module
+  exit $?
+fi
+
+# KernelSU / KernelSU Next / SukiSU (native installers)
+for KSUD in /data/adb/ksu/bin/ksud /data/adb/sukiisu/bin/ksud; do
+  if [ -f "$KSUD" ]; then
+    exec "$KSUD" module install "$ZIPFILE"
+  fi
+done
+
+# APatch
+if [ -f /data/adb/ap/bin/apd ]; then
+  exec /data/adb/ap/bin/apd module install "$ZIPFILE"
+fi
+
+echo "- Unsupported environment."
+echo "- Flash this module from the Magisk, KernelSU,"
+echo "  KernelSU Next, SukiSU or APatch app - not recovery."
+exit 1
