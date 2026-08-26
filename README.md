@@ -11,6 +11,8 @@ CoreNap parks a selectable number of CPU cores while your display is off, caps t
 - 💤 **Auto-park on screen off** — up to `N` of the highest (fastest) cores go offline when you lock your phone
 - 🔢 **You choose how many** — 1 to all pinnable cores, straight from the WebUI stepper
 - ⚡ **Frequency cap for awake cores** — clamp the remaining cores to any supported frequency (big.LITTLE aware, per-cluster clamping)
+- 🔋 **Charging-aware** — optionally skip parking while plugged in for faster charging and less heat
+- 🚀 **Boot grace period** — never parks during the first minute after boot or before your first unlock
 - 🔓 **Wake on unlock** — optionally wake **every** core on unlock, or restore only what CoreNap parked
 - 🗺️ **Live core map** — WebUI tiles refresh every 2s: awake / napping / offline state + real-time per-core frequency bars
 - 🐕 **Watchdog protected** — a supervisor revives the watcher if it ever dies; screen checks are timeout-guarded so a wedged system can never freeze it
@@ -64,6 +66,7 @@ Everything lives in one file — also linked at the bottom of the WebUI:
 | `WAKE_ALL_ON_UNLOCK` | `true` | wake *every* core on unlock |
 | `SCAN_INTERVAL` | `2` | seconds between screen-state checks |
 | `CAP_FREQ` | `0` | max kHz for awake cores (`0` = no cap) |
+| `SKIP_CHARGING` | `false` | don't park while charging |
 
 The watcher re-reads this file every tick — edits apply live, no restart needed.
 

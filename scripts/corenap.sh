@@ -10,7 +10,15 @@ CPU=/sys/devices/system/cpu
 
 C_G='\033[1;32m'; C_R='\033[1;31m'; C_Y='\033[1;33m'; C_C='\033[1;36m'; C_B='\033[1;34m'; C_0='\033[0m'
 
-log(){ echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+log(){
+  echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null
+  # rotate: keep the log under ~64KB
+  sz=$(wc -c < "$LOG" 2>/dev/null)
+  case "$sz" in ''|*[!0-9]*) return;; esac
+  if [ "$sz" -gt 65536 ]; then
+    tail -n 200 "$LOG" > "$LOG.t" 2>/dev/null && mv -f "$LOG.t" "$LOG"
+  fi
+}
 
 write_default_conf(){
   mkdir -p "$BASE"
@@ -20,12 +28,13 @@ PARK_COUNT=4
 WAKE_ALL_ON_UNLOCK=true
 SCAN_INTERVAL=2
 CAP_FREQ=0
+SKIP_CHARGING=false
 EOF
 }
 
 load_conf(){
   [ -f "$CONF" ] || write_default_conf
-  ENABLED=true; PARK_COUNT=4; WAKE_ALL_ON_UNLOCK=true; SCAN_INTERVAL=2; CAP_FREQ=0
+  ENABLED=true; PARK_COUNT=4; WAKE_ALL_ON_UNLOCK=true; SCAN_INTERVAL=2; CAP_FREQ=0; SKIP_CHARGING=false
   . "$CONF"
 }
 
@@ -72,6 +81,25 @@ screen_state(){
   else
     echo off
   fi
+}
+
+is_charging(){
+  TMO=""
+  command -v timeout >/dev/null 2>&1 && TMO="timeout 5"
+  b=$($TMO dumpsys battery 2>/dev/null)
+  [ -z "$b" ] && return 1
+  s=$(echo "$b" | grep -m1 'status:' | tr -dc '0-9')
+  case "$s" in
+    2|5) return 0 ;;
+  esac
+  echo "$b" | grep -qE '(AC|USB|Wireless) powered: true' && return 0
+  return 1
+}
+
+bump_cycle(){
+  c=$(cat "$BASE/cycles" 2>/dev/null)
+  case "$c" in ''|*[!0-9]*) c=0;; esac
+  echo $((c+1)) > "$BASE/cycles" 2>/dev/null
 }
 
 # serialize park/wake mutations (watcher tick vs WebUI manual action)
@@ -284,31 +312,54 @@ do_watch(){
   echo $$ > "$PIDFILE"
   trap 'rm -f "$PIDFILE"; exit 0' INT TERM
   last=""
+  seen_on=""
+  wstart=$(date +%s)
   log "watcher loop running (pid $$)"
   while true; do
     load_conf
     case "$SCAN_INTERVAL" in ''|*[!0-9]*) SCAN_INTERVAL=2;; esac
     [ "$SCAN_INTERVAL" -ge 1 ] || SCAN_INTERVAL=1
     st=$(screen_state)
+    [ "$st" = "on" ] && seen_on=1
+    # boot grace: wait for first unlock (or 60s) so boot-time work is never slowed
+    if [ -z "$seen_on" ]; then
+      now=$(date +%s)
+      if [ $((now - wstart)) -lt 60 ]; then
+        sleep "$SCAN_INTERVAL"
+        continue
+      fi
+    fi
     if [ "$st" = "on" ] && [ "$ENABLED" != "true" ] && [ ! -s "$PARKED" ]; then
       # module off and nothing of ours parked: leave cores alone
       last="$st"
       sleep "$SCAN_INTERVAL"
       continue
     fi
+    chg=""
+    if [ "$SKIP_CHARGING" = "true" ]; then
+      is_charging && chg=1
+    fi
     if [ "$st" != "$last" ]; then
       log "screen -> $st"
       if [ "$st" = "off" ] && [ "$ENABLED" = "true" ]; then
-        run_locked do_park
+        if [ -n "$chg" ]; then
+          log "skip park (charging)"
+        else
+          run_locked do_park
+          bump_cycle
+        fi
       elif [ "$st" = "on" ]; then
         run_locked on_unlock_action
       fi
       last="$st"
     elif [ "$st" = "off" ]; then
-      if [ "$ENABLED" = "true" ]; then
+      if [ "$ENABLED" != "true" ]; then
+        [ -s "$PARKED" ] && run_locked do_wake_all
+      elif [ -n "$chg" ]; then
+        # plugged in mid-nap: release cores while charging
+        [ -s "$PARKED" ] && { run_locked do_wake_all; log "charging - cores released"; }
+      else
         run_locked do_park
-      elif [ -s "$PARKED" ]; then
-        run_locked do_wake_all
       fi
     fi
     sleep "$SCAN_INTERVAL"
@@ -406,6 +457,18 @@ set_freq(){
   echo "${C_C}Awake-core cap set to $(( $1 / 1000 )) MHz.${C_0}"
 }
 
+set_skipchg(){
+  case "$1" in
+    true|on|1|yes)
+      sed -i 's/^SKIP_CHARGING=.*/SKIP_CHARGING=true/' "$CONF"
+      echo "${C_C}Skip parking while charging: ON${C_0}" ;;
+    false|off|0|no)
+      sed -i 's/^SKIP_CHARGING=.*/SKIP_CHARGING=false/' "$CONF"
+      echo "${C_C}Skip parking while charging: OFF${C_0}" ;;
+    *) echo "${C_R}usage: skipchg <true|false>${C_0}"; return 1 ;;
+  esac
+}
+
 print_map(){
   load_conf
   max=$(cpu_count)
@@ -440,6 +503,12 @@ print_status(){
   pl=""
   [ -f "$PARKED" ] && pl=$(paste -sd, "$PARKED" 2>/dev/null)
   echo " parked     : ${pl:--}"
+  cy=$(cat "$BASE/cycles" 2>/dev/null); case "$cy" in ''|*[!0-9]*) cy=0;; esac
+  echo " nap cycles : $cy"
+  if [ "$SKIP_CHARGING" = "true" ]; then
+    is_charging && chg="${C_Y}charging (park skipped)${C_0}" || chg="not charging"
+    echo " charging   : $chg"
+  fi
   if watcher_running; then w="${C_G}running (pid $(cat "$PIDFILE"))${C_0}"; else w="${C_R}stopped${C_0}"; fi
   echo " watcher    : $w"
   if [ "$ENABLED" = "true" ]; then st="${C_G}ARMED${C_0}"; else st="${C_R}OFF${C_0}"; fi
@@ -469,11 +538,20 @@ print_json(){
   if watcher_running; then w=running; wp=$(cat "$PIDFILE"); else w=stopped; wp=0; fi
   sc=$(screen_state)
   clamp_cap
+  cy=$(cat "$BASE/cycles" 2>/dev/null); case "$cy" in ''|*[!0-9]*) cy=0;; esac
+  if [ "$SKIP_CHARGING" = "true" ]; then
+    is_charging && chg=true || chg=false
+  else
+    chg=n/a
+  fi
   echo "CN_ENABLED=$ENABLED"
   echo "CN_PARK_COUNT=$PARK_COUNT"
   echo "CN_WAKEALL=$WAKE_ALL_ON_UNLOCK"
   echo "CN_INTERVAL=$SCAN_INTERVAL"
   echo "CN_CAPFREQ=$CAP_FREQ"
+  echo "CN_SKIPCHG=$SKIP_CHARGING"
+  echo "CN_CHARGING=$chg"
+  echo "CN_CYCLES=$cy"
   echo "CN_AVAILFREQS=$(avail_freqs)"
   echo "CN_SCREEN=$sc"
   echo "CN_WATCHER=$w"
@@ -512,6 +590,7 @@ menu(){
     echo " ${C_B}6)${C_0} wake all cores now"
     echo " ${C_B}7)${C_0} restart watcher"
     echo " ${C_B}8)${C_0} status"
+    echo " ${C_B}9)${C_0} toggle skip-parking-while-charging"
     echo " ${C_B}0)${C_0} exit"
     printf "${C_B}>${C_0} "
     read -r c
@@ -528,6 +607,9 @@ menu(){
       6) do_wake_all; print_map; printf "enter..."; read -r x;;
       7) start_watcher; sleep 1;;
       8) print_status; printf "enter..."; read -r x;;
+      9) load_conf
+         if [ "$SKIP_CHARGING" = "true" ]; then set_skipchg false; else set_skipchg true; fi
+         sleep 1;;
       0) exit 0;;
     esac
   done
@@ -560,6 +642,7 @@ case "$1" in
   wakeall-mode)  set_wakeall "$2";;
   interval)      set_interval "$2";;
   freq|setfreq)  set_freq "$2";;
+  skipchg)       set_skipchg "$2";;
   freqs)         avail_freqs;;
   watcher-start) start_watcher;;
   watcher-stop)  stop_watcher;;
@@ -569,5 +652,5 @@ case "$1" in
   boot)          boot_apply;;
   watch)         do_watch;;
   watchdogd)     do_watchdogd;;
-  *)             echo "usage: corenap.sh {on|off|toggle|park|wake|wakeall|status|json|map|menu|set N|wakeall-mode true/false|interval S|freq kHz|max|watcher-start|watcher-stop|watcher-restart|watchdog-stop|screen|boot|watch}";;
+  *)             echo "usage: corenap.sh {on|off|toggle|park|wake|wakeall|status|json|map|menu|set N|wakeall-mode true/false|interval S|freq kHz|max|skipchg true/false|watcher-start|watcher-stop|watcher-restart|watchdog-stop|screen|boot|watch}";;
 esac

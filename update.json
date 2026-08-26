@@ -1,0 +1,6 @@
+{
+  "version": "V1.1",
+  "versionCode": 2,
+  "zip": "https://github.com/MiniVoidyy/CoreNap-/releases/download/v1.1/CoreNap-v1.1.zip",
+  "changelog": "- NEW: skip parking while charging (faster charge, less heat)\n- NEW: boot grace period - never parks during first minute / before first unlock\n- IMPROVED: log auto-rotation (no more endless log.txt)\n- IMPROVED: sleep-cycle counter in WebUI\n- Stability: timeouts on all dumpsys calls, mutation locking, watchdog supervisor"
+}

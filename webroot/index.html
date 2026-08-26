@@ -172,7 +172,7 @@
       <div class="tile"><div class="ic">&#127769;</div><div class="tv" id="vScreen">-</div><div class="tk">SCREEN</div></div>
       <div class="tile"><div class="ic">&#9881;</div><div class="tv" id="vWatch">-</div><div class="tk">WATCHER</div></div>
       <div class="tile"><div class="ic">&#9889;</div><div class="tv" id="vCap">-</div><div class="tk">FREQ CAP</div></div>
-      <div class="tile wide"><span class="k">parked:</span><span class="tv" style="font-size:12px" id="vParked">-</span></div>
+      <div class="tile wide"><span class="k">parked:</span><span class="tv" style="font-size:12px" id="vParked">-</span><span class="k" style="margin-left:auto">nap cycles:</span><span class="tv" style="font-size:12px" id="vCycles">0</span></div>
     </div>
     <div class="row" style="margin-top:9px"><span class="k">bridge</span><span class="k" id="vBridge">detecting...</span></div>
   </div>
@@ -213,6 +213,11 @@
       <label class="sw"><input type="checkbox" id="chkWake"><span class="sl"></span></label>
     </div>
 
+    <div class="switchRow">
+      <div><div class="tv" style="font-size:13.5px;font-weight:700">Skip parking while charging</div><div class="k">full power for faster charging &amp; less heat</div></div>
+      <label class="sw"><input type="checkbox" id="chkChg"><span class="sl"></span></label>
+    </div>
+
     <button class="act primary" id="btnApply" onclick="applySettings()">Save settings<span id="dirtyDot" style="display:none;color:#fde047">&#160;&#9679;</span></button>
   </div>
 
@@ -248,7 +253,7 @@
     <div class="k" style="margin-top:9px">keys: ENABLED &middot; PARK_COUNT &middot; WAKE_ALL_ON_UNLOCK &middot; SCAN_INTERVAL &middot; CAP_FREQ (kHz, 0=max)</div>
   </div>
 
-  <footer>CoreNap V1 &middot; Mini_Voidyy &middot; cpu0 is never parked &middot; watchdog-protected watcher</footer>
+  <footer>CoreNap V1.1 &middot; Mini_Voidyy &middot; cpu0 is never parked &middot; watchdog-protected watcher</footer>
 </div>
 
 <script>
@@ -357,6 +362,7 @@ function buildFreqs(d){
       document.getElementById(id).addEventListener('change',markDirty);
     });
     document.getElementById('chkWake').addEventListener('change',markDirty);
+    document.getElementById('chkChg').addEventListener('change',markDirty);
   }
   document.getElementById('cntMax').textContent='of '+(parseInt(d.CN_MAX)-1)+' pinnable';
 }
@@ -396,16 +402,19 @@ async function refresh(){
     ? '&#127769; OFF'
     : '&#9728; ON';
   document.getElementById('vScreen').innerHTML=scr;
-  document.getElementById('hdrChip').innerHTML=
-    d.CN_ENABLED!=='true' ? '&#128164; CoreNap disabled'
-    : d.CN_SCREEN==='off' ? '&#127769; screen off &#8211; cores napping'
-    : '&#9728; screen on &#8211; standing by';
+  let chip;
+  if(d.CN_ENABLED!=='true') chip='&#128164; CoreNap disabled';
+  else if(d.CN_CHARGING==='true') chip='&#128267; charging &#8211; parking skipped';
+  else if(d.CN_SCREEN==='off') chip='&#127769; screen off &#8211; cores napping';
+  else chip='&#9728; screen on &#8211; standing by';
+  document.getElementById('hdrChip').innerHTML=chip;
 
   document.getElementById('vWatch').innerHTML=
     d.CN_WATCHER==='running'
       ? '<span style="color:#4ade80">&#9679;</span> running'
       : '<span style="color:#ff8a80">&#9675;</span> stopped';
   document.getElementById('vParked').textContent=d.CN_PARKED||'none';
+  document.getElementById('vCycles').textContent=d.CN_CYCLES||'0';
   document.getElementById('vCap').textContent=
     (d.CN_CAPFREQ==='0'||!d.CN_CAPFREQ)?'MAX':fmtK(d.CN_CAPFREQ);
 
@@ -417,6 +426,7 @@ async function refresh(){
     document.getElementById('selFreq').value=
       (d.CN_CAPFREQ&&d.CN_CAPFREQ!=='0')?d.CN_CAPFREQ:'';
     document.getElementById('chkWake').checked=d.CN_WAKEALL==='true';
+    document.getElementById('chkChg').checked=d.CN_SKIPCHG==='true';
     const si=document.getElementById('selIntv');
     const iv=parseInt(d.CN_INTERVAL);
     si.value=[1,2,3,5].includes(iv)?String(iv):'2';
@@ -450,7 +460,8 @@ async function applySettings(){
   const f=document.getElementById('selFreq').value||'max';
   const i=document.getElementById('selIntv').value||'2';
   const w=document.getElementById('chkWake').checked?'true':'false';
-  await run(`${SCRIPT} set ${n} && ${SCRIPT} freq ${f} && ${SCRIPT} interval ${i} && ${SCRIPT} wakeall-mode ${w}`,'Saving settings...');
+  const g=document.getElementById('chkChg').checked?'true':'false';
+  await run(`${SCRIPT} set ${n} && ${SCRIPT} freq ${f} && ${SCRIPT} interval ${i} && ${SCRIPT} wakeall-mode ${w} && ${SCRIPT} skipchg ${g}`,'Saving settings...');
   cntDirty=false;
   document.getElementById('dirtyDot').style.display='none';
   showToast("\u2713 Settings saved");
